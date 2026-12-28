@@ -6,7 +6,7 @@
 # Apple account of whoever installs it.
 # visor-site reads the releases with an IPA, and the .ipa.json next to each, to write visor.macedonga.com/altstore.json.
 #
-# Secrets: Meta's app tokens VISOR_META_HW_TOKEN, VISOR_META_AR_TOKEN and VISOR_META_FRL_TOKEN (README, Build from source).
+# This copy builds without Meta's app tokens: Meta login and first setup fail, and the pair comes from a backup.
 name: iPhone
 
 on:
@@ -24,9 +24,6 @@ on:
 
 permissions:
   contents: read
-  # Build provenance for the IPA.
-  id-token: write
-  attestations: write
 
 jobs:
   ipa:
@@ -81,19 +78,6 @@ jobs:
       - name: Give Gradle more memory
         run: echo "org.gradle.jvmargs=-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8" >> ~/.gradle/gradle.properties
 
-      - name: Check the secrets
-        env:
-          META_HW_TOKEN: ${{ secrets.VISOR_META_HW_TOKEN }}
-          META_AR_TOKEN: ${{ secrets.VISOR_META_AR_TOKEN }}
-          META_FRL_TOKEN: ${{ secrets.VISOR_META_FRL_TOKEN }}
-        run: |
-          for secret in META_HW_TOKEN META_AR_TOKEN META_FRL_TOKEN; do
-            if [ -z "${!secret}" ]; then
-              echo "error: the VISOR_$secret secret is not set" >&2
-              exit 1
-            fi
-          done
-
       - name: Generate the Xcode project
         run: brew install xcodegen && xcodegen --spec iosApp/project.yml
 
@@ -102,9 +86,6 @@ jobs:
         env:
           NAME: ${{ steps.version.outputs.name }}
           BUILD: ${{ steps.version.outputs.build }}
-          VISOR_META_HW_TOKEN: ${{ secrets.VISOR_META_HW_TOKEN }}
-          VISOR_META_AR_TOKEN: ${{ secrets.VISOR_META_AR_TOKEN }}
-          VISOR_META_FRL_TOKEN: ${{ secrets.VISOR_META_FRL_TOKEN }}
         run: >
           xcodebuild -project iosApp/Visor.xcodeproj -scheme Visor -configuration Release
           -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios"
@@ -127,13 +108,6 @@ jobs:
             echo "error: the app is built for $(lipo -archs "$app/Visor"), not for arm64 alone" >&2
             exit 1
           fi
-          # An empty token here means the environment did not reach Gradle: the app would build and never log in.
-          tokens=core/identity/build/generated/buildConfig/com/macedonga/visor/core/identity/BuildConfig.kt
-          if ! [ -f "$tokens" ] || grep -q 'String = ""' "$tokens"; then
-            echo "error: the app was built without one of Meta's tokens" >&2
-            exit 1
-          fi
-
           # The tools read the app's entitlements from its signature, and ask the person's account for each; a free
           # account's signature leaves Hotspot Configuration out, and the import then joins the glasses as before.
           ents=iosApp/Visor/Visor.entitlements
@@ -160,11 +134,6 @@ jobs:
             '{version: $version, buildVersion: $build, minOSVersion: $min, size: $size, sha256: $sha256, entitlements: $entitlements, privacy: $privacy}' \
             > "dist/visor-$NAME.ipa.json"
           cat "dist/visor-$NAME.ipa.json"
-
-      # Ties the IPA to this workflow and commit: gh attestation verify visor-1.2.3.ipa -R macedonga/visor
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/visor-*.ipa
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
