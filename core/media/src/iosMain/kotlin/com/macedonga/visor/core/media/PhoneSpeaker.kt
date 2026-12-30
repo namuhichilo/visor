@@ -18,6 +18,8 @@ import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.AVAudioSessionPortDescription
 import platform.AVFAudio.currentRoute
 import platform.Foundation.NSNotificationCenter
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 
 /**
  * Mono speech wherever this iPhone's sound goes now: the glasses while they are its Bluetooth headphones, else its own
@@ -48,15 +50,19 @@ class PhoneSpeaker(private val rate: Int, private val note: (String) -> Unit) {
         engine.connect(player, to = engine.mainMixerNode, format = format)
     }
 
-    // A new route (the glasses' sound on or off, a call) stops the engine; it starts again on the new one.
+    // A new route (the glasses' sound on or off, a call) stops the engine; it starts again on the new one. Not on the
+    // engine's own thread, which hears of it: starting waits for that thread, so waiting there for the lock would hang both.
     private val routeChange = NSNotificationCenter.defaultCenter.addObserverForName(AVAudioEngineConfigurationChangeNotification, engine, null) { _ ->
-        lock.locked {
-            if (holding) {
-                endsAtMs = 0
-                val up = run()
-                note("Talk: the sound now goes to $route ($kind)${if (up) "" else ", but does not start"}")
-            }
-        }
+        dispatch_async(dispatch_get_main_queue()) { rerouted() }
+    }
+
+    private fun rerouted() = lock.locked {
+        if (!holding) return@locked
+        // What was queued went with the old route.
+        endsAtMs = 0
+        player.stop()
+        val up = run()
+        note("Talk: the sound now goes to $route ($kind)${if (up) "" else ", but does not start"}")
     }
 
     /** Takes the iPhone's sound; false when iOS does not give it. */
