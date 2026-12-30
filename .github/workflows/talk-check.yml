@@ -1,0 +1,45 @@
+# Finds mistakes in the Talk mode within minutes, before the Mac build: tests its sound handling and compiles the iPhone
+# app's Kotlin, which needs no Mac.
+name: Talk check
+
+on:
+  push:
+    branches: [workshop-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: talk-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sound:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test the sound handling
+        run: |
+          kotlinc core/assistant/src/commonMain/kotlin/com/macedonga/visor/core/assistant/TalkAudio.kt .github/talk-check/Main.kt -include-runtime -d "$RUNNER_TEMP/talk.jar"
+          java -jar "$RUNNER_TEMP/talk.jar"
+
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 21
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-37.0
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Get the VDK
+        run: git clone --quiet https://github.com/macedonga/visor-kit.git ../visor-kit && git -C ../visor-kit checkout --quiet --detach fb017f936c0a8a909ba169209882b16876f3fb52
+      - name: Compile the iPhone app's Kotlin
+        run: ./gradlew :shared:compileKotlinIosArm64

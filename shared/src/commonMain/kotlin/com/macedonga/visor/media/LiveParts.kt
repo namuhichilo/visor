@@ -163,6 +163,9 @@ import com.macedonga.visor.res.live_stopped_by_wearer
 import com.macedonga.visor.res.live_stopped_folded
 import com.macedonga.visor.res.live_stopped_heat
 import com.macedonga.visor.res.live_stopped_taken_off
+import com.macedonga.visor.res.live_talk
+import com.macedonga.visor.res.live_talk_connecting
+import com.macedonga.visor.res.live_talk_end
 import com.macedonga.visor.res.live_use_glasses_host
 import com.macedonga.visor.res.live_wifi_on
 import com.macedonga.visor.res.settings_title
@@ -184,6 +187,7 @@ import com.macedonga.visor.settings.Spinner
 import com.macedonga.visor.settings.VisorSheet
 import com.macedonga.visor.shared.LivePicture
 import com.macedonga.visor.shared.PhoneLive
+import com.macedonga.visor.shared.TalkState
 import com.macedonga.visor.stage.StageLight
 import com.macedonga.visor.stage.turnsThePair
 import com.macedonga.visor.ui.VisorIcons
@@ -787,6 +791,19 @@ internal fun SteppedChrome(
             Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationRoom).padding(bottom = 22.dp).onSizeChanged { buttons = it.height },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            model.talk?.let { talk ->
+                val now by talk.collectAsStateWithLifecycle()
+                val words = when (now) {
+                    TalkState.OFF -> Res.string.live_talk
+                    TalkState.CONNECTING -> Res.string.live_talk_connecting
+                    TalkState.ON -> Res.string.live_talk_end
+                }
+                Toggle(VisorIcons.Voice, stringResource(words), now != TalkState.OFF, Modifier.semantics { selected = now != TalkState.OFF }) {
+                    haptics.toggle()
+                    model.toggleTalk()
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (model.broadcasts) Toggle(VisorIcons.Live, stringResource(Res.string.live_broadcast), broadcast.airing, Modifier.semantics { selected = broadcast.airing }) { haptics.toggle(); onBroadcast() }
                 Toggle(if (settings.listen) VisorIcons.Speaker else VisorIcons.SpeakerOff, stringResource(Res.string.live_listen), settings.listen, Modifier.switchRow(settings.listen)) {

@@ -33,6 +33,9 @@ data class LiveNotice(
 /** The latest turn with the assistant during the Live, as subtitles show it; [busy] while it thinks or speaks. */
 data class LiveCaption(val id: String, val question: String, val answer: String, val busy: Boolean)
 
+/** A spoken conversation over the Live: whether one runs. */
+enum class TalkState { OFF, CONNECTING, ON }
+
 /** The glasses' camera, live, as a phone runs it: the stream, what is made of it, and its settings. */
 interface PhoneLive {
     val settings: StateFlow<LiveSettings>
@@ -88,6 +91,12 @@ interface PhoneLive {
 
     /** A real photo from the glasses' camera, at their capture size, while the stream goes on. */
     fun glassesPhoto()
+
+    /** The conversation with the Live AI model about the picture; null where this phone has none. */
+    val talk: StateFlow<TalkState>? get() = null
+
+    /** Starts the conversation, or ends the one that runs. */
+    fun toggleTalk() = Unit
     fun startBroadcast()
     fun stopBroadcast()
 

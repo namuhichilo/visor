@@ -196,6 +196,11 @@
     <string name="live_photo">Photo</string>
     <string name="live_broadcast">Broadcast</string>
     <string name="live_listen">Listen</string>
+    <string name="live_talk">Talk</string>
+    <string name="live_talk_connecting">Connecting to your AI</string>
+    <string name="live_talk_end">Stop talking</string>
+    <string name="live_talk_on">Talking. You hear it from %1$s</string>
+    <string name="live_talk_failed">Talk stopped: %1$s</string>
     <string name="live_saved_video">Video saved to the gallery</string>
     <string name="live_saved_replay">Saved the last %s</string>
     <string name="live_saved_photo">Photo saved to the gallery</string>

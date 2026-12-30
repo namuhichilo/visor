@@ -288,7 +288,7 @@ private const val SETTLE_MS = 20_000L
 private fun nowMs(): Long = (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong()
 
 /** Whatever the glasses or a tool sent for a picture, as an upright JPEG of at most [maxSide] a side; null when it holds no image. */
-private fun modelJpeg(bytes: ByteArray, maxSide: Double = 1568.0): ByteArray? {
+internal fun modelJpeg(bytes: ByteArray, maxSide: Double = 1568.0): ByteArray? {
     val image = imageAt(bytes, 0)
         ?: indexOf(bytes, byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))?.let { imageAt(bytes, it) }
         ?: indexOf(bytes, "ftyp".encodeToByteArray())?.takeIf { it >= 4 }?.let { imageAt(bytes, it - 4) }
@@ -307,7 +307,7 @@ private fun modelJpeg(bytes: ByteArray, maxSide: Double = 1568.0): ByteArray? {
     return UIImageJPEGRepresentation(upright, 0.85)?.toByteArray()
 }
 
-private fun imageAt(bytes: ByteArray, at: Int): UIImage? = UIImage.imageWithData(bytes.copyOfRange(at, bytes.size).toData())
+internal fun imageAt(bytes: ByteArray, at: Int): UIImage? = UIImage.imageWithData(bytes.copyOfRange(at, bytes.size).toData())
 
 private fun indexOf(bytes: ByteArray, part: ByteArray): Int? {
     for (i in 0..bytes.size - part.size) if (part.indices.all { bytes[i + it] == part[it] }) return i

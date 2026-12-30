@@ -11,6 +11,8 @@ import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import androidx.compose.ui.viewinterop.UIKitView
 import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.assistant.AssistantPhase
+import com.macedonga.visor.core.assistant.Talk
+import com.macedonga.visor.core.assistant.TalkSpeaker
 import com.macedonga.visor.core.assistant.TurnSource
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.media.BroadcastCodec
@@ -23,6 +25,7 @@ import com.macedonga.visor.core.media.LiveOutputs
 import com.macedonga.visor.core.media.LiveOverlay
 import com.macedonga.visor.core.media.LiveSettings
 import com.macedonga.visor.core.media.LiveWifi
+import com.macedonga.visor.core.media.PhoneSpeaker
 import com.macedonga.visor.core.media.RecordStart
 import com.macedonga.visor.core.media.StreamQuality
 import com.macedonga.visor.core.protocol.currentTimeMillis
@@ -36,12 +39,17 @@ import com.macedonga.visor.res.live_saved_glasses_photo
 import com.macedonga.visor.res.live_saved_photo
 import com.macedonga.visor.res.live_saved_replay
 import com.macedonga.visor.res.live_saved_video
+import com.macedonga.visor.res.live_talk_failed
+import com.macedonga.visor.res.live_talk_on
 import com.macedonga.visor.ui.VisorIcons
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readValue
+import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,6 +59,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.StringResource
 import platform.CoreGraphics.CGRectZero
@@ -68,7 +77,7 @@ class IosLive(
     private val outputs: LiveOutputs,
     connection: GlassesConnection,
     private val importing: StateFlow<Boolean>,
-    assistant: Assistant,
+    private val assistant: Assistant,
     private val scope: CoroutineScope,
 ) : PhoneLive {
     private val kept = LiveDefaults()
@@ -112,7 +121,80 @@ class IosLive(
     override fun stop() = stream.leave()
 
     override fun listen(on: Boolean) {
-        outputs.listening = on
+        listens = on
+        // During a conversation the iPhone would play the wearer back to themselves.
+        outputs.listening = on && _talk.value == TalkState.OFF
+    }
+
+    private var listens = false
+    private val _talk = MutableStateFlow(TalkState.OFF)
+    override val talk: StateFlow<TalkState> = _talk.asStateFlow()
+    private var talking: Job? = null
+
+    override fun toggleTalk() {
+        val now = talking
+        if (now?.isActive == true) now.cancel() else talking = scope.launch { converse() }
+    }
+
+    /** The conversation, until it is cancelled, the model is gone or the Live ends. */
+    private suspend fun converse() {
+        _talk.value = TalkState.CONNECTING
+        outputs.listening = false
+        val speaker = PhoneSpeaker(SPEECH_HZ, stream::note)
+        val lost = CompletableDeferred<String?>()
+        var talk: Talk? = null
+        val watch = scope.launch {
+            stream.running.first { !it }
+            lost.complete(null)
+        }
+        try {
+            check(speaker.start()) { "the iPhone gives no sound" }
+            val t = assistant.startTalk(::talkView, ::talkPhoto, Voice(speaker)) { lost.complete(it) }
+            talk = t
+            outputs.microphone = t::hear
+            _talk.value = TalkState.ON
+            say(Res.string.live_talk_on, speaker.route)
+            val silence = scope.launch {
+                delay(MICROPHONE_WAIT_MS)
+                stream.note(if (t.heardMs == 0L) "Talk: no sound comes from the glasses' microphones" else "Talk: the glasses' microphones are heard")
+            }
+            val why = try {
+                lost.await()
+            } finally {
+                silence.cancel()
+            }
+            if (why != null) say(Res.string.live_talk_failed, why, warning = true)
+        } catch (ended: CancellationException) {
+            throw ended
+        } catch (failed: Exception) {
+            stream.note("Talk: did not start: ${failed.message}")
+            say(Res.string.live_talk_failed, failed.message.orEmpty(), warning = true)
+        } finally {
+            watch.cancel()
+            outputs.microphone = null
+            talk?.close()
+            speaker.release()
+            _talk.value = TalkState.OFF
+            outputs.listening = listens
+        }
+    }
+
+    private class Voice(private val speaker: PhoneSpeaker) : TalkSpeaker {
+        override fun play(samples: ShortArray, rate: Int) = speaker.play(samples, rate)
+        override fun stop() = speaker.stop()
+        override val leftMs: Long get() = speaker.leftMs
+    }
+
+    /** The picture now, as large as the stream has it. */
+    private suspend fun talkView(): ByteArray? = stream.frameNow()?.let { modelJpeg(it, VIEW_SIDE) }
+
+    /** A photo from the glasses' camera, or the picture when none comes. */
+    private suspend fun talkPhoto(): ByteArray? {
+        val asked = currentTimeMillis()
+        val photo = stream.capturePhoto() ?: return talkView().also { stream.note("Talk: no photo, so the AI gets the picture again") }
+        val size = imageAt(photo, 0)?.size?.useContents { "${width.toInt()}x${height.toInt()}" }
+        stream.note("Talk: a photo of ${size ?: "a kind this iPhone does not read"} in ${currentTimeMillis() - asked} ms")
+        return modelJpeg(photo, PHOTO_SIDE) ?: talkView()
     }
 
     /** Whether the Live has a reason to go on with nobody watching: something is being made of it. */
@@ -239,6 +321,14 @@ class IosLive(
             }
     }
 }
+
+// What the Live AI servers speak at.
+private const val SPEECH_HZ = 24_000
+private const val MICROPHONE_WAIT_MS = 5_000L
+
+// The longest side of what the AI is sent: the stream's own, and as much of a photo as a model takes in.
+private const val VIEW_SIDE = 1920.0
+private const val PHOTO_SIDE = 2048.0
 
 // Enough to finish an MP4 and copy it into Photos.
 private const val STOP_BEFORE_S = 10.0

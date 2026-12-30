@@ -36,7 +36,7 @@ targetTemplates:
         buildPhase: resources
     info:
       properties:
-        CFBundleDisplayName: Visor
+        CFBundleDisplayName: Workshop
         # XcodeGen writes 1.0 and 1 here unless told; a release sets the two settings on xcodebuild's command line.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

@@ -2145,6 +2145,105 @@ class Assistant(
         return session
     }
 
+    /** A live model's turn into the diary, or what is new of it. */
+    private fun recordLiveTurn(
+        session: String, turnId: String, startedAt: Long, question: String, answer: String, photo: ByteArray?,
+        remembered: List<String>, actions: List<ToolAction>,
+    ) {
+        val existing = diary.turn(turnId)
+        if (existing == null) {
+            record(
+                TurnRecord(
+                    interactionId = turnId,
+                    at = startedAt,
+                    question = question,
+                    answer = answer,
+                    modelMs = if (answer.isNotEmpty()) currentTimeMillis() - startedAt else 0,
+                    source = TurnSource.LIVE_AI,
+                    session = session,
+                    conversation = "live-$session",
+                    remembered = remembered,
+                    actions = actions,
+                ),
+            )
+            if (photo != null) keepPhoto(turnId, photo)
+        } else {
+            update(turnId) { prev ->
+                prev.copy(
+                    question = question.ifEmpty { prev.question },
+                    answer = answer.ifEmpty { prev.answer },
+                    modelMs = if (prev.modelMs == 0L && answer.isNotEmpty()) currentTimeMillis() - startedAt else prev.modelMs,
+                    remembered = if (remembered.isNotEmpty()) remembered else prev.remembered,
+                    actions = if (actions.isNotEmpty()) actions else prev.actions,
+                )
+            }
+            if (photo != null && existing.image.isEmpty()) keepPhoto(turnId, photo)
+        }
+    }
+
+    /**
+     * A spoken conversation with the Live AI model over a Live view, which the glasses know nothing of: [Talk.hear] takes
+     * their microphones from the stream, the answers go to [speaker], [view] is what the model sees with each question, and
+     * [photo] is the sharper picture it can ask for. Throws when the model does not answer; [onLost] hears when it is gone.
+     */
+    suspend fun startTalk(
+        view: suspend () -> ByteArray?, photo: suspend () -> ByteArray?, speaker: TalkSpeaker, onLost: (String) -> Unit,
+    ): Talk {
+        val c = store.config.value.copy(vision = true)
+        check(c.liveProvider != null && c.hasLiveModel) { "Live AI has no model set" }
+        check(c.liveService?.let(store::allows) == true) { "Live AI's service is not allowed" }
+        val locale = phoneLocale()
+        val tools = brain.liveTools(locale, liveAiNote(), hasCamera = true, capturePhoto = photo)
+        val openAi = JSONArray()
+        for (i in 0 until tools.openAiTools.length()) {
+            val tool = checkNotNull(tools.openAiTools.optJSONObject(i))
+            openAi.put(if (tool.optString("name") == "look_at_view") JSONObject(tool.toString()).put("description", TALK_PHOTO_HELP) else tool)
+        }
+        val session = LiveModelSession(
+            scope, c, locale, LiveToolset(tools.instructions, openAi, tools.geminiDeclarations, tools.call), TalkPlayout(speaker), view, onSessionFailed = onLost,
+        )
+        try {
+            session.start()
+        } catch (e: Throwable) {
+            session.close()
+            throw e
+        }
+        return Talk(session, speaker, ::say)
+    }
+
+    /** A [Talk]'s answers into its speaker and the diary. */
+    private inner class TalkPlayout(private val speaker: TalkSpeaker) : LivePlayout {
+        private val session = Uuid.random().toString()
+        private val lock = Any()
+        private var item = ""
+        private var pushedMs = 0L
+
+        override val isSpeaking: Boolean get() = speaker.leftMs > 0
+        override fun note(text: String) = say(text.replace("Live AI:", "Talk:"))
+        override fun finishAudio(turnId: String) = Unit
+
+        override fun recordTurn(
+            turnId: String, startedAt: Long, question: String, answer: String, photo: ByteArray?, remembered: List<String>, actions: List<ToolAction>,
+        ) = recordLiveTurn(session, turnId, startedAt, question, answer, photo, remembered, actions)
+
+        override fun pushAudio(turnId: String, samples: ShortArray, rate: Int, question: String, answer: String, item: String) = synchronized(lock) {
+            if (item != this.item) pushedMs = 0
+            this.item = item
+            pushedMs += samples.size * 1000L / rate
+            speaker.play(samples, rate)
+        }
+
+        override suspend fun awaitAudioIdle() {
+            while (speaker.leftMs > 0) delay(50)
+        }
+
+        override fun interrupt(): List<CutAudio> = synchronized(lock) {
+            val left = speaker.leftMs
+            speaker.stop()
+            if (left <= 0) emptyList() else listOf(CutAudio(item, (pushedMs - left).coerceAtLeast(0)))
+        }
+    }
+
     /** Streams a live model's PCM output onto s0 as real-time Opus frames, aborting on barge-in. */
     private inner class LiveAudioPlayout : LivePlayout {
         private val lock = Any()
@@ -2170,35 +2269,7 @@ class Assistant(
             remembered: List<String>,
             actions: List<ToolAction>,
         ) {
-            val existing = diary.turn(turnId)
-            if (existing == null) {
-                record(
-                    TurnRecord(
-                        interactionId = turnId,
-                        at = startedAt,
-                        question = question,
-                        answer = answer,
-                        modelMs = if (answer.isNotEmpty()) currentTimeMillis() - startedAt else 0,
-                        source = TurnSource.LIVE_AI,
-                        session = session,
-                        conversation = "live-$session",
-                        remembered = remembered,
-                        actions = actions,
-                    ),
-                )
-                if (photo != null) keepPhoto(turnId, photo)
-            } else {
-                update(turnId) { prev ->
-                    prev.copy(
-                        question = question.ifEmpty { prev.question },
-                        answer = answer.ifEmpty { prev.answer },
-                        modelMs = if (prev.modelMs == 0L && answer.isNotEmpty()) currentTimeMillis() - startedAt else prev.modelMs,
-                        remembered = if (remembered.isNotEmpty()) remembered else prev.remembered,
-                        actions = if (actions.isNotEmpty()) actions else prev.actions,
-                    )
-                }
-                if (photo != null && existing.image.isEmpty()) keepPhoto(turnId, photo)
-            }
+            recordLiveTurn(session, turnId, startedAt, question, answer, photo, remembered, actions)
         }
 
         override fun pushAudio(turnId: String, samples: ShortArray, rate: Int, question: String, answer: String, item: String) {
@@ -3451,6 +3522,12 @@ private const val LIVE_AI_NOTE =
         "view right now."
 
 private const val LIVE_AI_NO_CAMERA = "This is Live AI: a continuous spoken conversation. Camera use is turned off."
+
+/** What look_at_view is during a [Talk]: the picture with the question is a video frame, this one a photo. */
+private const val TALK_PHOTO_HELP =
+    "Takes a new, sharper photo of what the wearer sees now. Call it before answering when a label, number, marking or " +
+        "small part in the picture you have is blurred, too small to read or uncertain, or when the wearer asks you to look " +
+        "again or closer. Never guess such a detail without it."
 
 private const val LIVE_AI_BRIEF = " Answer briefly and naturally; speak only about what matters to the question."
 

@@ -61,6 +61,24 @@ actual class LiveOutputs(private val folder: CaptureFolder) {
             lock.locked { speaker?.listening = value }
         }
 
+    /** Hears the glasses' microphones as mono PCM at the rate given, on the stream's thread; null for nobody. */
+    @Volatile
+    var microphone: ((samples: ShortArray, rate: Int) -> Unit)? = null
+
+    // The one in use, made and used on the stream's thread alone.
+    private var ears: Pair<(ShortArray, Int) -> Unit, GlassesEars>? = null
+
+    private fun hear(input: AudioPacket) {
+        val to = microphone
+        val format = aac
+        if (to == null || format == null) {
+            ears = null
+            return
+        }
+        val now = ears?.takeIf { it.first === to && it.second.format === format } ?: (to to GlassesEars(format, to)).also { ears = it }
+        now.second.feed(input)
+    }
+
     actual fun onConfig(next: ByteArray) {
         config = next
         replay.config(next)
@@ -88,6 +106,7 @@ actual class LiveOutputs(private val folder: CaptureFolder) {
         lock.locked { mp4?.let { r -> runCatching { r.audio(packet) } } }
         broadcast.audio(packet)
         if (listening) lock.locked { speaker }?.feed(input)
+        hear(input)
     }
 
     // A restarted stream starts its clock again; everything downstream wants one clock that only goes forward.
